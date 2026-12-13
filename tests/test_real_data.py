@@ -90,24 +90,26 @@ def test_paysim_features_are_finite_and_the_artifact_stays_out() -> None:
     _run(
         """
         import os, numpy as np, pandas as pd
+        import pandas as pd
         from delayed_feedback_fraud.config import load_config
-        from delayed_feedback_fraud.data.loaders import build_features, load_dataset
+        from delayed_feedback_fraud.data.loaders import load_design_matrix
         from delayed_feedback_fraud.data.split import make_cutoffs
 
-        frame, _ = load_dataset("paysim", os.environ["DFF_DATA_DIR"])
-        features = build_features(frame, "paysim")
-        assert features.shape == (len(frame), 14), features.shape
-        for column in features.columns:  # column-wise: a full copy would double peak memory
-            values = features[column].to_numpy(copy=False)
-            assert np.isfinite(values).all(), column
+        design = load_design_matrix("paysim", os.environ["DFF_DATA_DIR"])
+        assert design.X.shape == (6_362_620, 14), design.X.shape
+        assert design.event_ns.size == 6_362_620
+        for i in range(design.X.shape[1]):  # column-wise: a full copy would double peak memory
+            assert np.isfinite(design.X[:, i]).all(), design.feature_names[i]
+        assert len(design.feature_names) == 14
 
-        last_day = frame[frame["event_time"] >= frame["event_time"].max() - pd.Timedelta(hours=23)]
-        artifact_share = float(last_day["label"].mean())
+        events = pd.Series(design.event_ns)
+        last_day = design.y_true[design.event_ns >= design.event_ns.max() - np.timedelta64(23, "h")]
+        artifact_share = float(last_day.mean())
         assert artifact_share > 0.9, artifact_share
         # the shipped config, not a copy of its numbers
         cfg = load_config("configs/paysim.yaml")
-        cutoffs = make_cutoffs(frame["event_time"], cfg.split)
-        artifact_start = frame["event_time"].max() - pd.Timedelta(hours=23)
+        cutoffs = make_cutoffs(events, cfg.split)
+        artifact_start = pd.Timestamp(design.event_ns.max()) - pd.Timedelta(hours=23)
         assert cutoffs[-1].test_end <= artifact_start, (cutoffs[-1].test_end, artifact_start)
         print("ok", artifact_share)
         """

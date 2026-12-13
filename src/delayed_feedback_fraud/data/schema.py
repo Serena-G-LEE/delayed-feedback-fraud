@@ -78,6 +78,53 @@ def validate_raw_columns(df: pd.DataFrame, spec: DatasetSpec) -> None:
         raise SchemaError(f"{spec.name}: label column '{spec.label_column}' is missing")
 
 
+def validate_arrays(
+    event_ns: np.ndarray,
+    labels: np.ndarray,
+    spec: DatasetSpec,
+    *,
+    n_duplicate_rows: int = -1,
+    warnings: Sequence[str] = (),
+) -> ValidationReport:
+    """Core time/label checks on arrays — shared by the frame and the streaming loader.
+
+    The streaming path never materialises a 6.4 M-row DataFrame, so the same checks
+    must be expressible on the arrays a chunked loader accumulates.
+    """
+    event_ns = np.asarray(event_ns, dtype="datetime64[ns]")
+    labels = np.asarray(labels)
+    if event_ns.size == 0:
+        raise SchemaError(f"{spec.name}: no rows")
+    if np.isnat(event_ns).any():
+        raise SchemaError(f"{spec.name}: {int(np.isnat(event_ns).sum())} NaT timestamps")
+    if event_ns.size > 1 and not bool((np.diff(event_ns).astype("int64") >= 0).all()):
+        backwards = int((np.diff(event_ns).astype("int64") < 0).sum())
+        raise SchemaError(f"{spec.name}: event time is not sorted ascending ({backwards} backwards steps)")
+    unique_labels = set(np.unique(labels).tolist())
+    if not unique_labels.issubset({0, 1}):
+        raise SchemaError(f"{spec.name}: labels must be binary, found {sorted(unique_labels)[:10]}")
+    positives = int(np.asarray(labels, dtype="int64").sum())
+    if positives == 0:
+        raise SchemaError(f"{spec.name}: no positive (fraud) examples after loading")
+    if positives == labels.size:
+        raise SchemaError(f"{spec.name}: every row is a positive; the label column is wrong")
+    span = event_ns.max() - event_ns.min()
+    span_days = span.astype("int64") / 86_400_000_000_000
+    if span_days <= 0:
+        raise SchemaError(f"{spec.name}: time span is zero; a temporal split is impossible")
+    return ValidationReport(
+        dataset=spec.name,
+        rows=int(labels.size),
+        positives=positives,
+        fraud_rate=positives / labels.size,
+        time_min=pd.Timestamp(event_ns.min()),
+        time_max=pd.Timestamp(event_ns.max()),
+        span_days=float(span_days),
+        n_duplicate_rows=int(n_duplicate_rows),
+        warnings=tuple(warnings),
+    )
+
+
 def validate_standard_frame(df: pd.DataFrame, spec: DatasetSpec, *, check_features: Sequence[str] = ()) -> ValidationReport:
     """Validate the standard frame produced by a loader.
 
