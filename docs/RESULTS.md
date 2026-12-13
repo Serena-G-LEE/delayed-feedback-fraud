@@ -22,10 +22,19 @@ Two practical notes, both reproducible:
 * The matrix was run in chunks (`--models` / `--methods`) to fit the host's CPU budget,
   then merged with `scripts/merge_results.py`. The cells are identical to a single run;
   the merge only concatenates them.
-* PaySim was run with `--set dataset.max_rows=3000000`, i.e. a stride of 3 over the
-  6,362,620 rows → **2,120,874 rows, 2,756 positives**. The default config uses the full
-  file; this host could not hold the full matrix and the pipeline at the same time (see
-  `docs/DESIGN.md` §12). ULB ran on all 283,726 rows.
+* PaySim's 48-cell matrix was run with `--set dataset.max_rows=3000000`, i.e. a stride of 3
+  over the 6,362,620 rows → **2,120,874 rows, 2,756 positives**. This host (2 GB data
+  segment) could not hold the *full* matrix across four cutoffs in one process; the full
+  file (6,362,620 rows) was verified end-to-end with one cutoff and one method in 33 s:
+
+  ```bash
+  python run_experiment.py --config configs/paysim.yaml --cutoffs 1 --methods oracle \
+      --models lightgbm --set run.n_jobs=1 --set run.negatives_per_cutoff=100000
+  # metadata: rows 6,362,620, positives 8,213, train 5,256,373, test 1,097,244
+  ```
+
+  The default config uses the full file; a machine with a few GB of free RAM runs it as is
+  (peak ≈ 1 GB). ULB ran on all 283,726 rows.
 
 ```bash
 # ULB (4 cutoffs x 2 backends x 6 methods = 48 cells)
