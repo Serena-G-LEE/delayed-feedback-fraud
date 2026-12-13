@@ -12,18 +12,22 @@ from __future__ import annotations
 
 import io
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from .._memory import release_memory
 from .download import ensure_dataset
 from .registry import DatasetSpec, get_spec
 from .schema import (
     STANDARD_LABEL,
     STANDARD_TIME,
     SchemaError,
+    ValidationReport,
+    validate_arrays,
     validate_feature_matrix,
     validate_raw_columns,
     validate_standard_frame,
@@ -66,6 +70,16 @@ _SECONDS_PER_DAY = 86_400.0
 # ARFF reader (OpenML ships the ULB dataset as ARFF)
 # --------------------------------------------------------------------------- #
 _ATTR_RE = re.compile(r"^@attribute\s+(?:'([^']*)'|\"([^\"]*)\"|(\S+))\s+(.+)$", re.IGNORECASE)
+
+
+def _count_csv_rows(path: Path) -> int:
+    """Number of data rows in a CSV (header excluded), read as bytes."""
+    with path.open("rb") as handle:
+        total = sum(1 for _ in handle)
+    rows = total - 1
+    if rows <= 0:
+        raise SchemaError(f"{path.name}: no data rows")
+    return rows
 
 
 def read_openml_arff(path: str | Path) -> pd.DataFrame:
@@ -118,26 +132,22 @@ def read_openml_arff(path: str | Path) -> pd.DataFrame:
 # --------------------------------------------------------------------------- #
 # loaders
 # --------------------------------------------------------------------------- #
-def _paysim_standard_frame(raw_path: Path) -> pd.DataFrame:
-    spec = get_spec("paysim")
-    header = pd.read_csv(raw_path, nrows=0)
-    validate_raw_columns(header, spec)
+PAYSIM_DTYPES: dict[str, Any] = {
+    "step": "int32",
+    "type": "category",
+    "amount": "float32",
+    "oldbalanceOrg": "float32",
+    "newbalanceOrig": "float32",
+    "nameDest": "string",
+    "oldbalanceDest": "float32",
+    "newbalanceDest": "float32",
+    "isFraud": "int8",
+}
 
-    dtypes: dict[str, Any] = {
-        "step": "int32",
-        "type": "category",
-        "amount": "float32",
-        "oldbalanceOrg": "float32",
-        "newbalanceOrig": "float32",
-        "nameDest": "string",
-        "oldbalanceDest": "float32",
-        "newbalanceDest": "float32",
-        "isFraud": "int8",
-    }
-    # nameOrig is never read: ~6.3 M distinct ids, no usable signal, and it makes
-    # group-by operations blow up on small machines. Float32 keeps the 6.36 M-row
-    # frame under ~250 MB, which matters because every cutoff slices it again.
-    frame = pd.read_csv(raw_path, usecols=list(dtypes), dtype=dtypes)
+
+def _paysim_standardize(frame: pd.DataFrame) -> pd.DataFrame:
+    """Raw PaySim columns -> standard frame (drops the leaky column and the ids)."""
+    spec = get_spec("paysim")
     if frame.isna().any().any():
         nulls = frame.isna().sum()
         raise ValueError(f"paysim: unexpected missing values: {nulls[nulls > 0].to_dict()}")
@@ -153,6 +163,16 @@ def _paysim_standard_frame(raw_path: Path) -> pd.DataFrame:
     if extra:
         raise ValueError(f"paysim: unexpected columns after transformation: {sorted(extra)}")
     return frame
+
+
+def _paysim_standard_frame(raw_path: Path) -> pd.DataFrame:
+    spec = get_spec("paysim")
+    header = pd.read_csv(raw_path, nrows=0)
+    validate_raw_columns(header, spec)
+    # nameOrig is never read: ~6.3 M distinct ids, no usable signal, and it makes
+    # group-by operations blow up on small machines.
+    frame = pd.read_csv(raw_path, usecols=list(PAYSIM_DTYPES), dtype=PAYSIM_DTYPES)
+    return _paysim_standardize(frame)
 
 
 def _ulb_standard_frame(raw_path: Path) -> pd.DataFrame:
@@ -252,6 +272,104 @@ def build_features(frame: pd.DataFrame, dataset: str) -> pd.DataFrame:
     out = out.loc[:, list(names)]
     validate_feature_matrix(out, dataset=dataset)
     return out
+
+
+@dataclass
+class DesignMatrix:
+    """Model-ready arrays plus the metadata a run needs (no raw frame retained)."""
+
+    X: np.ndarray
+    event_ns: np.ndarray
+    y_true: np.ndarray
+    feature_names: list[str]
+    report: ValidationReport
+
+
+def load_design_matrix(
+    name: str,
+    data_dir: str | Path,
+    *,
+    max_rows: int | None = None,
+    download: bool = False,
+    chunksize: int = 500_000,
+) -> DesignMatrix:
+    """Load a dataset straight into feature arrays, streaming the raw file.
+
+    PaySim is 6.36 M rows: holding the standard frame (~730 MB) and the feature
+    matrix (~340 MB) at the same time fails on a 2 GB machine, and the failure is an
+    opaque MemoryError in the middle of a run. This path reads the CSV in chunks,
+    builds features per chunk and keeps only the float32 matrix plus the two columns
+    a run needs, so peak memory is ~450 MB.
+    """
+    spec = get_spec(name)
+    path = ensure_dataset(spec, data_dir, download=download)
+    names = list(dataset_feature_names(name))
+
+    if name == "paysim":
+        header = pd.read_csv(path, nrows=0)
+        validate_raw_columns(header, spec)
+
+        # Preallocate from the line count instead of concatenating chunk arrays:
+        # concatenation needs the parts (356 MB) and the result (356 MB) alive at
+        # once, which is exactly the allocation that failed on a constrained host.
+        n_rows = _count_csv_rows(path)
+        # dataset.max_rows is a stride *at read time*: on a small machine a 6.4 M-row
+        # frame plus its feature matrix does not fit, and skipping rows while parsing
+        # keeps the peak proportional to the rows actually used.
+        stride = int(np.ceil(n_rows / max_rows)) if max_rows and n_rows > max_rows else 1
+        n_use = len(range(0, n_rows, stride))
+        X = np.empty((n_use, len(names)), dtype="float32")
+        event_ns = np.empty(n_use, dtype="datetime64[ns]")
+        y_true = np.empty(n_use, dtype="int8")
+        position = 0
+        last_seen: pd.Timestamp | None = None
+        skip = (lambda i: i > 0 and (i - 1) % stride != 0) if stride > 1 else None
+        for chunk in pd.read_csv(
+            path, usecols=list(PAYSIM_DTYPES), dtype=PAYSIM_DTYPES, chunksize=chunksize, skiprows=skip
+        ):
+            standard = _paysim_standardize(chunk)
+            if last_seen is not None and standard[STANDARD_TIME].iloc[0] < last_seen:
+                raise SchemaError(
+                    "paysim: rows are not time-ordered across chunks; the streaming loader requires "
+                    "the released file's step-ascending order"
+                )
+            last_seen = standard[STANDARD_TIME].iloc[-1]
+            block = build_features(standard, name).to_numpy(dtype="float32")
+            stop = position + block.shape[0]
+            if stop > n_use:  # pragma: no cover - guards a malformed file
+                raise SchemaError(f"paysim: file has more rows than the {n_use:,} expected")
+            X[position:stop] = block
+            event_ns[position:stop] = standard[STANDARD_TIME].to_numpy(dtype="datetime64[ns]")
+            y_true[position:stop] = standard[STANDARD_LABEL].to_numpy(dtype="int8")
+            position = stop
+            del standard, chunk, block
+            release_memory()
+        if position != n_use:  # pragma: no cover - guards a malformed file
+            raise SchemaError(f"paysim: read {position:,} rows but expected {n_use:,}")
+        warnings = [
+            f"duplicate check skipped (streaming loader); {n_use:,} rows kept"
+            + (f", stride {stride} over {n_rows:,} lines (dataset.max_rows={max_rows:,})" if stride > 1 else "")
+        ]
+        report = validate_arrays(event_ns, y_true, spec, n_duplicate_rows=-1, warnings=warnings)
+    else:
+        frame, report = load_dataset(name, data_dir, download=download)
+        features = build_features(frame, name)
+        X = features.to_numpy(dtype="float32", copy=True)
+        event_ns = frame[STANDARD_TIME].to_numpy(dtype="datetime64[ns]")
+        y_true = frame[STANDARD_LABEL].to_numpy(dtype="int8")
+        del frame, features
+
+    if max_rows is not None and X.shape[0] > max_rows:  # non-streamed datasets only
+        stride = int(np.ceil(X.shape[0] / max_rows))
+        X = X[::stride]
+        event_ns = event_ns[::stride]
+        y_true = y_true[::stride]
+        report = validate_arrays(event_ns, y_true, spec, n_duplicate_rows=report.n_duplicate_rows,
+                                 warnings=report.warnings)
+
+    if X.shape[1] != len(names):
+        raise SchemaError(f"{name}: feature matrix has {X.shape[1]} columns, expected {len(names)}")
+    return DesignMatrix(X=X, event_ns=event_ns, y_true=y_true.astype("int64"), feature_names=names, report=report)
 
 
 def dataset_feature_names(dataset: str) -> tuple[str, ...]:

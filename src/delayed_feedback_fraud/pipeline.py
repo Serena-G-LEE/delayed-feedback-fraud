@@ -11,18 +11,18 @@ per cutoff (all positives are always kept).
 
 from __future__ import annotations
 
-import gc
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
 
+from ._memory import release_memory
 from .config import ConfigError, ExperimentConfig
-from .data.loaders import build_features, load_dataset
+from .data.loaders import build_features, load_design_matrix, load_dataset
 from .data.registry import DatasetSpec, get_spec
 from .data.schema import validate_standard_frame
 from .data.split import Cutoff, age_days, make_cutoffs, subsample_train_indices
@@ -77,25 +77,28 @@ def run_experiment(
     started = time.time()
     if frame is None:
         progress(f"loading {cfg.dataset} from {cfg.data_dir} ...")
-        frame, report = load_dataset(cfg.dataset, cfg.data_dir, max_rows=cfg.max_rows, download=download)
+        design = load_design_matrix(cfg.dataset, cfg.data_dir, max_rows=cfg.max_rows, download=download)
+        report = design.report
+        X = design.X
+        event_ns = design.event_ns
+        y_true = design.y_true
+        feature_names = design.feature_names
+        del design
     else:
         report = validate_standard_frame(frame, spec)
+        progress("building feature matrix ...")
+        features = build_features(frame, cfg.dataset)
+        feature_names = list(features.columns)
+        X = features.to_numpy(dtype="float32", copy=False)
+        event_ns = frame["event_time"].to_numpy(dtype="datetime64[ns]")
+        y_true = frame["label"].to_numpy(dtype="int64")
+        del features
+        del frame
     progress(report.summary())
-
-    progress("building feature matrix ...")
-    features = build_features(frame, cfg.dataset)
-    feature_names = list(features.columns)
-    X = features.to_numpy(dtype="float32", copy=False)
-    event_ns = frame["event_time"].to_numpy(dtype="datetime64[ns]")
-    y_true = frame["label"].to_numpy(dtype="int64")
-    del features
-    del frame
-    gc.collect()
+    release_memory()
 
     progress("simulating confirmation delays ...")
-    event_series = pd.Series(event_ns)
-    label_series = pd.Series(y_true)
-    assignment = assign_delays(event_series, label_series, cfg.delay, seed=cfg.delay.seed)
+    assignment = assign_delays(event_ns, y_true, cfg.delay, seed=cfg.delay.seed)
     delay_summary = assignment.summary()
     progress(
         f"delays: {delay_summary.n:,} positives | never {delay_summary.never:,} | "
@@ -103,7 +106,7 @@ def run_experiment(
     )
 
     maturity_days = maturity_age(cfg.delay, 0.99)
-    cutoffs = make_cutoffs(event_series, cfg.split)
+    cutoffs = make_cutoffs(event_ns, cfg.split)
     progress(
         f"cutoffs: {len(cutoffs)} at " + ", ".join(str(c.at) for c in cutoffs)
     )
@@ -114,9 +117,9 @@ def run_experiment(
 
     for cutoff in cutoffs:
         window_start = time.time()
-        y_obs = observed_labels(label_series, assignment, cutoff.at)
-        ages = (np.datetime64(cutoff.at, "ns") - event_ns).astype("int64").astype("float64") / _NS_PER_DAY
-        train_mask = event_ns < np.datetime64(cutoff.at, "ns")
+        y_obs = observed_labels(y_true, assignment, cutoff.at)
+        at_ns = np.datetime64(cutoff.at, "ns")
+        train_mask = event_ns < at_ns
         test_idx = np.flatnonzero(
             (event_ns >= np.datetime64(cutoff.at, "ns")) & (event_ns < np.datetime64(cutoff.test_end, "ns"))
         )
@@ -124,16 +127,18 @@ def run_experiment(
         rng = np.random.default_rng(cfg.seed + cutoff.index)
         train_sample = subsample_train_indices(train_idx, y_obs, cfg.run.negatives_per_cutoff, rng)
 
-        stats = observation_stats(
-            y_true[train_idx], y_obs[train_idx], ages[train_idx], cutoff.at, maturity_days
-        )
+        # ages only for the rows actually fitted: a 6.4 M-row age vector is 48 MB, and on a
+        # constrained host that single allocation is the difference between running and not
+        ages_sample = (at_ns - event_ns[train_sample]).astype("int64").astype("float64") / _NS_PER_DAY
+        stats = observation_stats(y_true[train_idx], y_obs[train_idx], None, cutoff.at, maturity_days)
+        stats = replace(stats, mean_age_days=float(ages_sample.mean()), median_age_days=float(np.median(ages_sample)))
         label_rows.append({"dataset": cfg.dataset, "cutoff_index": cutoff.index, **stats.to_dict()})
 
         X_train = X[train_sample]
         X_test = X[test_idx]
         y_train_obs = y_obs[train_sample]
         y_train_true = y_true[train_sample]
-        ages_train = ages[train_sample]
+        ages_train = ages_sample
         delays = confirmed_delays(y_true, assignment, train_mask, cutoff.at)
 
         psi = feature_drift(X_train, X_test, feature_names)
@@ -202,12 +207,13 @@ def run_experiment(
                     **metrics,
                 }
                 summary_rows.append(row)
+                release_memory()
                 progress(
                     f"    {model_name:<9} {method.name:<24} pr_auc {metrics['pr_auc']:.4f} "
                     f"recall@1%FPR {metrics['recall_at_fpr_1']:.3f} ({time.time() - t0:.1f}s)"
                 )
         del X_train, X_test
-        gc.collect()
+        release_memory()
         progress(f"cutoff {cutoff.index} done in {time.time() - window_start:.1f}s")
 
     output_dir = ensure_dir(Path(cfg.output_dir) / cfg.dataset)

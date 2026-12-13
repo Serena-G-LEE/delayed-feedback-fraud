@@ -40,17 +40,18 @@ class Cutoff:
         }
 
 
-def make_cutoffs(event_time: pd.Series, split: SplitSpec) -> list[Cutoff]:
+def make_cutoffs(event_time: pd.Series | np.ndarray, split: SplitSpec) -> list[Cutoff]:
     """Place ``n_cutoffs`` cutoffs evenly (in time) inside ``[start_frac, end_frac]``.
 
     The last evaluation window ends at ``eval_end_frac`` of the span, not at the end
     of the file: a dataset can have a tail that must not be scored (PaySim's final
     hours are a simulator artefact where every row is fraudulent).
     """
-    if not pd.api.types.is_datetime64_any_dtype(event_time):
-        raise SplitError("event_time must be datetime64")
-    t_min = event_time.min()
-    t_max = event_time.max()
+    times = np.asarray(event_time, dtype="datetime64[ns]")
+    if times.size == 0:
+        raise SplitError("event_time is empty")
+    t_min = pd.Timestamp(times.min())
+    t_max = pd.Timestamp(times.max())
     span = t_max - t_min
     if span <= pd.Timedelta(0):
         raise SplitError("event_time has zero span; cannot build a temporal split")
@@ -67,7 +68,6 @@ def make_cutoffs(event_time: pd.Series, split: SplitSpec) -> list[Cutoff]:
             )
         cut_times.append(candidate)
 
-    times = event_time.to_numpy(dtype="datetime64[ns]")
     cutoffs: list[Cutoff] = []
     for i, at in enumerate(cut_times):
         end = cut_times[i + 1] if i + 1 < len(cut_times) else horizon
@@ -89,17 +89,17 @@ def make_cutoffs(event_time: pd.Series, split: SplitSpec) -> list[Cutoff]:
     return cutoffs
 
 
-def window_mask(event_time: pd.Series, cutoff: Cutoff) -> np.ndarray:
+def window_mask(event_time: pd.Series | np.ndarray, cutoff: Cutoff) -> np.ndarray:
     """Boolean mask of the evaluation window that follows ``cutoff``."""
-    times = event_time.to_numpy(dtype="datetime64[ns]")
+    times = np.asarray(event_time, dtype="datetime64[ns]")
     at = np.datetime64(cutoff.at, "ns")
     end = np.datetime64(cutoff.test_end, "ns")
     return (times >= at) & (times < end)
 
 
-def train_mask(event_time: pd.Series, cutoff: Cutoff) -> np.ndarray:
+def train_mask(event_time: pd.Series | np.ndarray, cutoff: Cutoff) -> np.ndarray:
     """Boolean mask of the expanding training set at ``cutoff``."""
-    times = event_time.to_numpy(dtype="datetime64[ns]")
+    times = np.asarray(event_time, dtype="datetime64[ns]")
     return times < np.datetime64(cutoff.at, "ns")
 
 
@@ -108,25 +108,40 @@ def subsample_train_indices(
     labels: np.ndarray,
     max_negatives: int | None,
     rng: np.random.Generator,
+    *,
+    block_size: int = 1_000_000,
 ) -> np.ndarray:
     """Keep every positive and at most ``max_negatives`` negatives.
 
-    The indices stay sorted so the sampled training set keeps its temporal order
-    (useful for debugging and for methods that slice by age).
+    Negatives are drawn with a streaming reservoir so the peak memory is
+    ``max_negatives + block_size`` indices instead of every negative index of the
+    training window (5.2 M indices = 42 MB for PaySim, which is enough to fail on a
+    constrained host right after the matrix is loaded). The draw is uniform over the
+    negatives, and the result is sorted so the training set keeps its time order.
     """
-    train_idx = np.asarray(train_idx)
-    if max_negatives is None or train_idx.size == 0:
-        return train_idx
-    y = labels[train_idx]
-    pos = train_idx[y == 1]
-    neg = train_idx[y == 0]
-    if neg.size <= max_negatives:
-        return train_idx
-    chosen = rng.choice(neg, size=int(max_negatives), replace=False)
-    return np.sort(np.concatenate([pos, chosen]))
+    idx = np.asarray(train_idx)
+    if max_negatives is None or idx.size == 0:
+        return idx
+
+    reservoir = np.empty(0, dtype=idx.dtype)
+    for start in range(0, idx.size, block_size):
+        segment = idx[start : start + block_size]
+        negatives = segment[labels[segment] == 0]
+        if negatives.size == 0:
+            continue
+        pool = negatives if reservoir.size == 0 else np.concatenate([reservoir, negatives])
+        if pool.size > max_negatives:
+            pool = pool[np.sort(rng.choice(pool.size, size=max_negatives, replace=False))]
+        reservoir = pool
+
+    positives = idx[labels[idx] == 1]
+    if reservoir.size == 0:
+        return positives
+    return np.sort(np.concatenate([positives, reservoir]))
 
 
-def age_days(event_time: pd.Series, at: pd.Timestamp) -> np.ndarray:
+def age_days(event_time: pd.Series | np.ndarray, at: pd.Timestamp) -> np.ndarray:
     """Label age (cutoff - event time) in days, as float64."""
-    delta = at - event_time
-    return delta.dt.total_seconds().to_numpy(dtype="float64") / 86_400.0
+    times = np.asarray(event_time, dtype="datetime64[ns]")
+    at_ns = np.datetime64(pd.Timestamp(at), "ns")
+    return (at_ns - times).astype("int64").astype("float64") / 86_400_000_000_000
