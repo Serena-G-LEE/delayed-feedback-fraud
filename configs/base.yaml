@@ -1,0 +1,77 @@
+# Base experiment configuration.
+#
+# Every number that changes a result lives here. Dataset-specific files
+# (paysim.yaml, ulb.yaml) inherit from this one with `_base_: base.yaml` and
+# override only what differs, so the two datasets can never silently disagree
+# about the model or the evaluation grid.
+
+describe: "base configuration (used through paysim.yaml / ulb.yaml)"
+
+seed: 42
+data_dir: data/raw
+output_dir: results
+
+dataset:
+  name: paysim
+  # Max rows after loading (evenly spaced stride, keeps the time span).
+  # null = use the whole file. Set it only as a memory/runtime bound.
+  max_rows: null
+
+# Confirmation-delay process. One draw per dataset, shared by every method.
+delay:
+  components:
+    - {name: instant, prob: 0.45, days: 0}                 # confirmed the same day
+    - {name: short, prob: 0.35, days: {uniform: [1, 4]}}    # normal chargeback review
+    - {name: long, prob: 0.15, days: 7}                     # slow confirmation
+    - {name: never, prob: 0.05, days: null}                 # never confirmed in the horizon
+  seed: 20260101
+
+split:
+  # Cutoffs are placed evenly in time inside [start_frac, end_frac] of the span.
+  start_frac: 0.50
+  end_frac: 0.85
+  n_cutoffs: 4
+  min_train_rows: 5000
+  min_test_rows: 500
+
+evaluation:
+  fpr_targets: [0.01, 0.05]
+  ece_bins: 15
+
+models:
+  lightgbm:
+    n_estimators: 300
+    learning_rate: 0.05
+    num_leaves: 63
+    min_child_samples: 50
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_lambda: 1.0
+  xgboost:
+    n_estimators: 300
+    max_depth: 6
+    learning_rate: 0.05
+    subsample: 0.8
+    colsample_bytree: 0.8
+    min_child_weight: 1.0
+    reg_lambda: 1.0
+  logreg:
+    C: 1.0
+    max_iter: 1000
+
+# Label treatments. `delay_cdf: empirical` means the survival curve is estimated
+# from confirmed positives in the training window; `oracle` uses the simulated
+# distribution (an upper bound on how well a correction can do).
+methods:
+  - oracle
+  - naive
+  - {name: waiting_window, maturity_days: 7.0, min_rows: 200}
+  - {name: importance_weighted, delay_cdf: empirical, max_weight: 20.0}
+  - {name: fake_negative_reweighted, delay_cdf: empirical, min_prior_rows: 50}
+  - {name: soft_label_em, delay_cdf: empirical, n_iter: 2, min_prior_rows: 50}
+
+run:
+  models: [lightgbm, xgboost]
+  # All positives are kept; negatives are subsampled to bound memory and runtime.
+  negatives_per_cutoff: 300000
+  n_jobs: -1

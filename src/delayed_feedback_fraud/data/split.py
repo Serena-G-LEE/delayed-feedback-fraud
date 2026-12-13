@@ -41,7 +41,12 @@ class Cutoff:
 
 
 def make_cutoffs(event_time: pd.Series, split: SplitSpec) -> list[Cutoff]:
-    """Place ``n_cutoffs`` cutoffs evenly (in time) inside ``[start_frac, end_frac]``."""
+    """Place ``n_cutoffs`` cutoffs evenly (in time) inside ``[start_frac, end_frac]``.
+
+    The last evaluation window ends at ``eval_end_frac`` of the span, not at the end
+    of the file: a dataset can have a tail that must not be scored (PaySim's final
+    hours are a simulator artefact where every row is fraudulent).
+    """
     if not pd.api.types.is_datetime64_any_dtype(event_time):
         raise SplitError("event_time must be datetime64")
     t_min = event_time.min()
@@ -50,6 +55,7 @@ def make_cutoffs(event_time: pd.Series, split: SplitSpec) -> list[Cutoff]:
     if span <= pd.Timedelta(0):
         raise SplitError("event_time has zero span; cannot build a temporal split")
 
+    horizon = t_min + span * float(split.eval_end_frac)
     fractions = np.linspace(split.start_frac, split.end_frac, split.n_cutoffs)
     cut_times: list[pd.Timestamp] = []
     for frac in fractions:
@@ -64,7 +70,7 @@ def make_cutoffs(event_time: pd.Series, split: SplitSpec) -> list[Cutoff]:
     times = event_time.to_numpy(dtype="datetime64[ns]")
     cutoffs: list[Cutoff] = []
     for i, at in enumerate(cut_times):
-        end = cut_times[i + 1] if i + 1 < len(cut_times) else t_max + pd.Timedelta(nanoseconds=1)
+        end = cut_times[i + 1] if i + 1 < len(cut_times) else horizon
         at_ns = np.datetime64(at, "ns")
         end_ns = np.datetime64(end, "ns")
         train_rows = int((times < at_ns).sum())

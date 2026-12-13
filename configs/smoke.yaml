@@ -1,0 +1,33 @@
+# Fast end-to-end check: a stride sample of PaySim, two cutoffs, three methods,
+# one small LightGBM. Meant for `pytest`-adjacent smoke runs and for verifying a
+# fresh clone in under a minute.
+_base_: paysim.yaml
+
+describe: "smoke test: PaySim subsample, 2 cutoffs, 3 methods, LightGBM(40 trees)"
+
+dataset:
+  name: paysim
+  max_rows: 400000
+
+split:
+  start_frac: 0.50
+  end_frac: 0.85
+  n_cutoffs: 2
+  min_train_rows: 1000
+  min_test_rows: 200
+
+models:
+  lightgbm:
+    n_estimators: 40
+    learning_rate: 0.1
+    num_leaves: 15
+    min_child_samples: 50
+
+methods:
+  - oracle
+  - naive
+  - {name: importance_weighted, delay_cdf: empirical, max_weight: 20.0}
+
+run:
+  models: [lightgbm]
+  negatives_per_cutoff: 60000
