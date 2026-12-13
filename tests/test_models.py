@@ -63,6 +63,25 @@ def test_sample_weights_are_accepted(toy_data) -> None:
         assert model.predict_proba(X).shape == (len(y),)
 
 
+def test_logreg_parameter_translation_has_no_future_warning(toy_data) -> None:
+    """C (config spelling) must be translated to alpha on scikit-learn >= 1.10 silently."""
+    import inspect
+    import warnings
+
+    from sklearn.linear_model import LogisticRegression
+
+    X, y = toy_data
+    model = build_model("logreg", {"C": 2.0}, seed=1, n_jobs=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        model.fit(X, y)
+    estimator = model._model.named_steps["clf"]
+    if "alpha" in set(inspect.signature(LogisticRegression.__init__).parameters):
+        assert estimator.alpha == pytest.approx(0.5)
+    else:
+        assert estimator.C == pytest.approx(2.0)
+
+
 def test_unknown_model() -> None:
     with pytest.raises(ModelError, match="unknown model"):
         build_model("catboost")

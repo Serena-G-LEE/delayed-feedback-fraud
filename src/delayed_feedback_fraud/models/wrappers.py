@@ -51,9 +51,12 @@ _XGBOOST_ALIASES = {
     "max_bin": "max_bin",
 }
 
+# `C` and `penalty` are the pre-1.10 spelling; `alpha` replaced `C` in scikit-learn 1.10
+# (with alpha = 1/C) and `penalty` was dropped. The wrapper accepts the config spelling
+# and translates to whatever the installed scikit-learn's constructor takes.
 _LOGREG_ALLOWED = {
-    "C", "max_iter", "solver", "penalty", "tol", "fit_intercept", "class_weight",
-    "l1_ratio", "intercept_scaling", "n_jobs",
+    "C", "alpha", "max_iter", "solver", "penalty", "tol", "fit_intercept", "class_weight",
+    "l1_ratio", "intercept_scaling", "n_jobs", "verbose", "warm_start", "dual",
 }
 
 
@@ -161,6 +164,8 @@ class LogRegModel:
     name: str = "logreg"
 
     def _estimator(self):
+        import inspect
+
         from sklearn.linear_model import LogisticRegression
         from sklearn.pipeline import Pipeline
         from sklearn.preprocessing import StandardScaler
@@ -171,8 +176,30 @@ class LogRegModel:
                 f"logreg does not accept parameter(s) {unknown}; allowed: {sorted(_LOGREG_ALLOWED)}. "
                 "Model parameter blocks are per-backend (see configs/base.yaml)."
             )
-        base = {"C": 1.0, "max_iter": 1000, "solver": "lbfgs"}
-        base.update(self.params)
+        supported = set(inspect.signature(LogisticRegression.__init__).parameters)
+        base: dict[str, Any] = {"max_iter": 1000, "solver": "lbfgs"}
+        c_value = self.params.get("C")
+        alpha_value = self.params.get("alpha")
+        if "alpha" in supported:  # scikit-learn >= 1.10
+            if c_value is not None and alpha_value is not None:
+                raise ModelError("logreg: set either C or alpha, not both (alpha = 1/C)")
+            base["alpha"] = (
+                float(alpha_value) if alpha_value is not None
+                else 1.0 / float(c_value if c_value is not None else 1.0)
+            )
+        else:
+            if alpha_value is not None:
+                raise ModelError(
+                    "logreg: this scikit-learn uses C (alpha is only available from 1.10); "
+                    "set C in configs/base.yaml instead"
+                )
+            base["C"] = float(c_value if c_value is not None else 1.0)
+        for key, value in self.params.items():
+            if key in ("C", "alpha"):
+                continue
+            if key not in supported:
+                raise ModelError(f"logreg: parameter '{key}' is not accepted by scikit-learn {__import__('sklearn').__version__}")
+            base[key] = value
         base.setdefault("random_state", self.seed)
         return Pipeline([("scale", StandardScaler()), ("clf", LogisticRegression(**base))])
 
