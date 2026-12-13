@@ -71,7 +71,7 @@ DRIFT_COLUMNS = (
     "psi_n_above_0_2",
 )
 
-METRIC_COLUMNS = ("pr_auc", "roc_auc", "recall_at_fpr_1", "recall_at_fpr_5", "brier", "ece")
+METRIC_COLUMNS = ("pr_auc", "roc_auc", "recall_at_fpr_1", "recall_at_fpr_5", "brier", "ece", "mean_score")
 
 
 def ensure_dir(path: str | Path) -> Path:

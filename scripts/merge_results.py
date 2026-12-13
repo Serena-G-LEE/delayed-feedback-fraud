@@ -58,6 +58,21 @@ def main(argv: list[str] | None = None) -> int:
     print(f"merged {len(frames)} run(s) -> {len(merged)} cells ({duplicated} duplicate cells dropped)")
     print(f"wrote {out / 'summary_metrics.csv'}")
     print(f"wrote {out / 'aggregate.csv'}")
+
+    # These tables describe the cutoff grid, not a model cell: identical in every run
+    # of the same configuration, so the first input's copy is checked and reused.
+    for name in ("label_observation.csv", "drift.csv"):
+        sources = [Path(run_dir) / args.dataset / name for run_dir in args.inputs]
+        first = sources[0]
+        if not first.exists():
+            print(f"note: {first} not found, skipped")
+            continue
+        reference = first.read_text(encoding="utf-8")
+        for other in sources[1:]:
+            if other.exists() and other.read_text(encoding="utf-8") != reference:
+                print(f"warning: {other} differs from {first}; keeping {first.name} from the first input", file=sys.stderr)
+        (out / name).write_text(reference, encoding="utf-8")
+        print(f"wrote {out / name}")
     return 0
 
 
