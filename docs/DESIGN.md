@@ -291,6 +291,24 @@ delayed-feedback-fraud/
 5. **Fresh clone** — `git clone` of `origin/main` into a new directory, `pip install -r
    requirements.txt`, `pytest`, download, and a smoke run, all from a clean state.
 
+## 11a. Memory: the streaming design-matrix path
+
+PaySim is 6.36 M rows. Holding the standard frame (~730 MB) and the 14-column float32
+feature matrix (~340 MB) at the same time, plus the 40–50 MB temporaries that a vectorised
+step needs, failed on a 2 GB data-segment limit — three times during development, at three
+different allocations. The loader therefore has two paths:
+
+* `load_dataset()` returns the standard frame (used by the tests and by ULB).
+* `load_design_matrix()` streams the CSV: it counts lines, preallocates the float32 matrix,
+  fills it chunk by chunk, samples delays on the positives only, builds the confirmation
+  times in one int64 buffer, and draws the negative subsample with a streaming reservoir.
+  `dataset.max_rows` is applied as a stride *while reading*, so a small machine bounds the
+  work instead of failing.
+
+`_memory.release_memory()` (gc + glibc `malloc_trim`) runs after each chunk and each fitted
+cell so freed blocks go back to the OS. On a machine without those limits the same code
+simply runs faster; nothing depends on the tuning.
+
 ## 11b. What to expect (and why a saturated dataset is still reported)
 
 PaySim's fraud rule is a simulator rule: the source account is drained and the
