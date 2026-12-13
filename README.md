@@ -87,7 +87,14 @@ python run_experiment.py --config configs\ulb.yaml --models lightgbm
 python -m pytest
 ```
 
-Linux / macOS is the same with `source .venv/bin/activate` and forward slashes.
+Linux / macOS is the same with `source .venv/bin/activate` and forward slashes. `pytest`
+works from the clone without installing the package (`pythonpath = ["src"]` in
+`pyproject.toml`); `pip install -e ".[dev]"` is optional and gives you the
+`delayed-feedback-fraud` command.
+
+If LightGBM fails to import on Linux with `OSError: libgomp.so.1`, install the GNU OpenMP
+runtime (`sudo apt-get install libgomp1` or the equivalent for your distribution). Windows
+and macOS wheels bundle it.
 
 Useful flags:
 

@@ -42,6 +42,9 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.pytest.ini_options]
+# Makes `pytest` work from a fresh clone without installing the package: the tests
+# import `delayed_feedback_fraud` from src/ (same as `pip install -e .` would).
+pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-ra"
 filterwarnings = [
