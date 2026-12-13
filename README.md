@@ -141,12 +141,12 @@ src/delayed_feedback_fraud/
   models/     LightGBM / XGBoost / logistic regression adapters (hard and soft targets)
   evaluation/ metrics, PSI drift, CSV writers
   pipeline.py experiment loop        cli.py  argparse front end
-tests/        101 tests, synthetic fixtures in the real dataset schemas + real-data tests
+tests/        102 tests, synthetic fixtures in the real dataset schemas + real-data tests
 ```
 
 ## Testing and verification
 
-* `pytest` runs 101 tests: schema guards (renamed column, unsorted time, leaky column,
+* `pytest` runs 102 tests: schema guards (renamed column, unsorted time, leaky column,
   NaT labels, non-finite features), delay sampling and survival curves, cutoff construction,
   every method's label/weight arithmetic, metrics against hand-computed values, model
   backends (including soft targets), determinism, and a full pipeline run on synthetic data
