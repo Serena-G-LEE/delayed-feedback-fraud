@@ -15,13 +15,22 @@ from delayed_feedback_fraud.data.split import (
 )
 
 
-def test_cutoffs_are_increasing_and_cover_the_tail(paysim_frame: pd.DataFrame) -> None:
-    split = SplitSpec(start_frac=0.4, end_frac=0.8, n_cutoffs=4, min_train_rows=10, min_test_rows=10)
+def test_cutoffs_are_increasing_and_end_at_the_evaluation_horizon(paysim_frame: pd.DataFrame) -> None:
+    split = SplitSpec(start_frac=0.4, end_frac=0.8, eval_end_frac=0.95, n_cutoffs=4, min_train_rows=10, min_test_rows=10)
     cutoffs = make_cutoffs(paysim_frame["event_time"], split)
     assert len(cutoffs) == 4
     times = [c.at for c in cutoffs]
     assert times == sorted(times)
-    assert cutoffs[-1].test_end > paysim_frame["event_time"].max()
+    t_min, t_max = paysim_frame["event_time"].min(), paysim_frame["event_time"].max()
+    assert cutoffs[-1].test_end == t_min + (t_max - t_min) * 0.95
+    assert cutoffs[-1].test_end < t_max
+
+
+def test_eval_end_frac_cannot_be_below_end_frac() -> None:
+    from delayed_feedback_fraud.config import ConfigError
+
+    with pytest.raises(ConfigError, match="eval_end_frac"):
+        SplitSpec.from_dict({"start_frac": 0.5, "end_frac": 0.9, "eval_end_frac": 0.9, "n_cutoffs": 2})
 
 
 def test_train_expands_and_test_windows_do_not_overlap(paysim_frame: pd.DataFrame) -> None:

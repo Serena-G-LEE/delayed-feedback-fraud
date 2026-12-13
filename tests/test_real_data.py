@@ -1,9 +1,13 @@
 """Real-data tests: run only when a verified copy of a dataset is present.
 
-These are the tests that would have caught a renamed column, a changed mirror or a
+These are the checks that would catch a renamed column, a changed mirror or a
 silently different row count. They are skipped (not failed) when the data has not
-been downloaded, so `pytest` stays green on a fresh clone; CI-style verification
-runs them after `python scripts/download_data.py`.
+been downloaded, so ``pytest`` stays green on a fresh clone; the full verification
+runs them after ``python scripts/download_data.py``.
+
+Each check runs in its **own subprocess**. Loading PaySim allocates ~700 MB and the
+allocator does not hand it back, so several such loads in one pytest process fail on
+a small machine — an artefact of the test runner, not of the code under test.
 
 Data directory: ``DFF_DATA_DIR`` environment variable, else ``data/raw``.
 """
@@ -11,19 +15,19 @@ Data directory: ``DFF_DATA_DIR`` environment variable, else ``data/raw``.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
-import numpy as np
-import pandas as pd
 import pytest
 
-from delayed_feedback_fraud.config import DelaySpec
 from delayed_feedback_fraud.data.download import verify_dataset
-from delayed_feedback_fraud.data.loaders import build_features, load_dataset
 from delayed_feedback_fraud.data.registry import get_spec
-from delayed_feedback_fraud.simulation.stream import assign_delays, observed_labels
 
 DATA_DIR = Path(os.environ.get("DFF_DATA_DIR", "data/raw"))
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC = REPO_ROOT / "src"
 
 
 def _require(name: str) -> None:
@@ -36,69 +40,131 @@ def _require(name: str) -> None:
         pytest.fail(f"{name}: {message}")
 
 
-@pytest.mark.real_data
-def test_paysim_row_and_label_counts() -> None:
-    _require("paysim")
-    frame, report = load_dataset("paysim", DATA_DIR)
-    assert report.rows == 6_362_620
-    assert report.positives == 8_213
-    assert report.fraud_rate == pytest.approx(8_213 / 6_362_620)
-    assert report.span_days == pytest.approx(30.92, abs=0.05)
-    assert "isFlaggedFraud" not in frame.columns
-    assert "nameOrig" not in frame.columns
-    assert frame["label"].dtype == np.int8
-    assert frame["event_time"].is_monotonic_increasing
-    # fraud only in CASH_OUT / TRANSFER is a property of the simulator
-    fraud_types = set(frame.loc[frame["label"] == 1, "type"].astype(str).unique())
-    assert fraud_types <= {"CASH_OUT", "TRANSFER"}
+def _run(body: str) -> str:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(SRC) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["DFF_DATA_DIR"] = str(DATA_DIR)
+    proc = subprocess.run(
+        [sys.executable, "-X", "faulthandler", "-c", textwrap.dedent(body)],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(REPO_ROOT),
+        timeout=300,
+    )
+    if proc.returncode != 0:
+        pytest.fail(f"isolated check failed (rc={proc.returncode})\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}")
+    return proc.stdout
 
 
 @pytest.mark.real_data
-def test_paysim_termination_artifact_is_outside_the_evaluation_grid() -> None:
+def test_paysim_schema_and_counts() -> None:
     _require("paysim")
-    frame, _ = load_dataset("paysim", DATA_DIR)
-    last_day = frame[frame["event_time"] >= frame["event_time"].max() - pd.Timedelta(hours=23)]
-    assert last_day["label"].mean() > 0.9  # the artefact the design documents
-    with pytest.raises(Exception):  # noqa: B017 - any SplitError is fine here
+    out = _run(
+        """
+        import os, numpy as np
+        from delayed_feedback_fraud.data.loaders import load_dataset
+
+        frame, report = load_dataset("paysim", os.environ["DFF_DATA_DIR"])
+        assert report.rows == 6_362_620, report.rows
+        assert report.positives == 8_213, report.positives
+        assert abs(report.span_days - 30.92) < 0.05, report.span_days
+        assert "isFlaggedFraud" not in frame.columns
+        assert "nameOrig" not in frame.columns
+        assert frame["label"].dtype == np.int8
+        assert frame["event_time"].is_monotonic_increasing
+        assert set(frame["type"].astype(str).unique()) == {
+            "CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER"}
+        fraud_types = set(frame.loc[frame["label"] == 1, "type"].astype(str).unique())
+        assert fraud_types <= {"CASH_OUT", "TRANSFER"}, fraud_types
+        assert frame["is_merchant"].isin([0, 1]).all()
+        print("ok", report.rows)
+        """
+    )
+    assert "ok" in out
+
+
+@pytest.mark.real_data
+def test_paysim_features_are_finite_and_the_artifact_stays_out() -> None:
+    _require("paysim")
+    _run(
+        """
+        import os, numpy as np, pandas as pd
+        from delayed_feedback_fraud.config import load_config
+        from delayed_feedback_fraud.data.loaders import build_features, load_dataset
         from delayed_feedback_fraud.data.split import make_cutoffs
-        from delayed_feedback_fraud.config import SplitSpec
 
-        make_cutoffs(frame["event_time"], SplitSpec(start_frac=0.5, end_frac=1.0, n_cutoffs=2))
+        frame, _ = load_dataset("paysim", os.environ["DFF_DATA_DIR"])
+        features = build_features(frame, "paysim")
+        assert features.shape == (len(frame), 14), features.shape
+        for column in features.columns:  # column-wise: a full copy would double peak memory
+            values = features[column].to_numpy(copy=False)
+            assert np.isfinite(values).all(), column
+
+        last_day = frame[frame["event_time"] >= frame["event_time"].max() - pd.Timedelta(hours=23)]
+        artifact_share = float(last_day["label"].mean())
+        assert artifact_share > 0.9, artifact_share
+        # the shipped config, not a copy of its numbers
+        cfg = load_config("configs/paysim.yaml")
+        cutoffs = make_cutoffs(frame["event_time"], cfg.split)
+        artifact_start = frame["event_time"].max() - pd.Timedelta(hours=23)
+        assert cutoffs[-1].test_end <= artifact_start, (cutoffs[-1].test_end, artifact_start)
+        print("ok", artifact_share)
+        """
+    )
 
 
 @pytest.mark.real_data
-def test_paysim_features_are_finite() -> None:
-    _require("paysim")
-    frame, _ = load_dataset("paysim", DATA_DIR)
-    features = build_features(frame, "paysim")
-    assert features.shape == (len(frame), 14)
-    assert np.isfinite(features.to_numpy()).sum() == features.size
-
-
-@pytest.mark.real_data
-def test_ulb_row_and_label_counts() -> None:
+def test_ulb_schema_and_counts() -> None:
     _require("ulb_creditcard")
-    frame, report = load_dataset("ulb_creditcard", DATA_DIR)
-    assert report.rows == 283_726
-    assert report.positives == 473
-    assert report.span_days == pytest.approx(2.0, abs=0.01)
-    features = build_features(frame, "ulb_creditcard")
-    assert features.shape == (283_726, 31)
+    out = _run(
+        """
+        import os, numpy as np
+        from delayed_feedback_fraud.data.loaders import build_features, load_dataset
+
+        frame, report = load_dataset("ulb_creditcard", os.environ["DFF_DATA_DIR"])
+        assert report.rows == 283_726, report.rows          # 284,807 raw - 1,081 duplicates
+        assert report.positives == 473, report.positives
+        assert abs(report.span_days - 2.0) < 0.01, report.span_days
+        assert frame["event_time"].is_monotonic_increasing
+        assert "Class" not in frame.columns
+        features = build_features(frame, "ulb_creditcard")
+        assert features.shape == (283_726, 31), features.shape
+        for column in features.columns:
+            values = features[column].to_numpy(copy=False)
+            assert np.isfinite(values).all(), column
+        assert features["hour_sin"].between(-1, 1).all()
+        print("ok", report.rows)
+        """
+    )
+    assert "ok" in out
 
 
 @pytest.mark.real_data
 def test_delay_assignment_is_deterministic_on_real_data() -> None:
     _require("ulb_creditcard")
-    frame, _ = load_dataset("ulb_creditcard", DATA_DIR, max_rows=20_000)
-    spec = DelaySpec.from_dict(
-        {"components": [{"name": "instant", "prob": 0.5, "days": 0.0},
-                        {"name": "slow", "prob": 0.4, "days": 1.0},
-                        {"name": "never", "prob": 0.1, "days": None}], "seed": 1}
+    _run(
+        """
+        import os, numpy as np
+        from delayed_feedback_fraud.config import DelaySpec
+        from delayed_feedback_fraud.data.loaders import load_dataset
+        from delayed_feedback_fraud.simulation.stream import assign_delays, observed_labels
+
+        frame, _ = load_dataset("ulb_creditcard", os.environ["DFF_DATA_DIR"])
+        spec = DelaySpec.from_dict({"components": [
+            {"name": "instant", "prob": 0.5, "days": 0.0},
+            {"name": "slow", "prob": 0.4, "days": 1.0},
+            {"name": "never", "prob": 0.1, "days": None},
+        ], "seed": 1})
+        a = assign_delays(frame["event_time"], frame["label"], spec, seed=99)
+        b = assign_delays(frame["event_time"], frame["label"], spec, seed=99)
+        assert np.array_equal(np.isnan(a.delay_days), np.isnan(b.delay_days))
+        cutoff = frame["event_time"].iloc[-1]
+        obs_a = observed_labels(frame["label"], a, cutoff)
+        obs_b = observed_labels(frame["label"], b, cutoff)
+        assert np.array_equal(obs_a, obs_b)
+        assert obs_a.sum() <= frame["label"].sum()
+        assert np.isnan(a.delay_days[frame["label"].to_numpy() == 0]).sum() == 0
+        print("ok", int(obs_a.sum()))
+        """
     )
-    a = assign_delays(frame["event_time"], frame["label"], spec, seed=99)
-    b = assign_delays(frame["event_time"], frame["label"], spec, seed=99)
-    np.testing.assert_array_equal(np.isnan(a.delay_days), np.isnan(b.delay_days))
-    obs_a = observed_labels(frame["label"], a, frame["event_time"].iloc[-1])
-    obs_b = observed_labels(frame["label"], b, frame["event_time"].iloc[-1])
-    np.testing.assert_array_equal(obs_a, obs_b)
-    assert int(obs_a.sum()) <= int(frame["label"].sum())

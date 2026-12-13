@@ -111,7 +111,11 @@ All splits are **temporal**; there is no random split anywhere.
 * `cutoffs` are placed at evenly spaced fractions of the observed time span:
   `τ_k = t_min + f_k (t_max − t_min)`, `f_k ∈ [start_frac, end_frac]` (config: `split.cutoffs`).
 * Training set at `τ_k` is **expanding**: every record with `e_i < τ_k`.
-* Test window at `τ_k` is `[τ_k, τ_{k+1})`; the last window ends at `t_max`.
+* Test window at `τ_k` is `[τ_k, τ_{k+1})`; the last window ends at
+  `eval_end_frac` of the span, **not** at the end of the file. PaySim's final 23 hours
+  are a simulator-termination artefact (272 rows, all fraudulent); scoring them would
+  report a meaningless 100 % fraud rate, so the evaluation horizon stops at 0.95 of
+  the span and a real-data test asserts that the horizon is before the artefact.
 * The loader sorts by `(event_time, row index)` and the schema validator proves the ordering.
 
 Defaults (chosen so that every window contains enough positives — verified on the real data in
@@ -119,7 +123,7 @@ Defaults (chosen so that every window contains enough positives — verified on 
 
 | Dataset | `start_frac` | `end_frac` | cutoffs | window length |
 | --- | --- | --- | --- | --- |
-| `paysim` | 0.50 (≈ day 15) | 0.85 (≈ day 25) | 4 | ≈ 3.4 days, ≈ 600 k rows, ≈ 900 positives |
+| `paysim` | 0.50 (≈ day 15) | 0.85 (≈ day 25) | 4 | ≈ 3.1 days, ≈ 600 k rows, ≈ 800 positives |
 | `ulb_creditcard` | 0.40 (≈ 19 h) | 0.85 (≈ 41 h) | 4 | ≈ 5.5 h, ≈ 35 k rows, ≈ 50 positives |
 
 Memory and runtime are bounded by `run.negatives_per_cutoff` (all positives are always kept,
@@ -286,6 +290,18 @@ delayed-feedback-fraud/
    numbers go into `docs/RESULTS.md`.
 5. **Fresh clone** — `git clone` of `origin/main` into a new directory, `pip install -r
    requirements.txt`, `pytest`, download, and a smoke run, all from a clean state.
+
+## 11b. What to expect (and why a saturated dataset is still reported)
+
+PaySim's fraud rule is a simulator rule: the source account is drained and the
+destination balance is not updated. Features that any analyst would build from the
+balance columns (the deltas, amount over balance) separate fraud almost perfectly,
+so PR-AUC on PaySim sits near 1.0 for every method once the model is trained. That
+is a property of the data, not a bug, and it is reported as such: on PaySim the
+benchmark's signal is **calibration and score level** (a naive model trained on
+frozen labels under-predicts the true fraud rate by the delay mass), not ranking.
+ULB — real card data — is where ranking differences between corrections are
+visible. Both are reported; neither is silently dropped.
 
 ## 12. Known limitations (stated up front)
 

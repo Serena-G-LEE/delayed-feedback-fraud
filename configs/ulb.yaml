@@ -1,0 +1,37 @@
+_base_: base.yaml
+
+describe: "ULB credit card (48 hours), hour-scale delay, 4 six-hour cutoffs"
+
+dataset:
+  name: ulb_creditcard
+
+# A 48-hour dataset cannot show week-scale delays: everything older than a day
+# would be unobserved. The delay regime is therefore hours, and the maturity
+# window is one day.
+delay:
+  components:
+    - {name: instant, prob: 0.50, days: 0}
+    - {name: short, prob: 0.30, days: {uniform: [0.1, 0.25]}}
+    - {name: long, prob: 0.15, days: 1.0}
+    - {name: never, prob: 0.05, days: null}
+
+split:
+  start_frac: 0.40      # ~19 h
+  end_frac: 0.85        # last cutoff ~41 h
+  eval_end_frac: 1.0    # no tail to exclude
+  n_cutoffs: 4
+  min_train_rows: 5000
+  min_test_rows: 500
+
+methods:
+  - oracle
+  - naive
+  - {name: waiting_window, maturity_days: 1.0, min_rows: 200}
+  - {name: importance_weighted, delay_cdf: empirical, max_weight: 20.0}
+  - {name: fake_negative_reweighted, delay_cdf: empirical, min_prior_rows: 50}
+  - {name: soft_label_em, delay_cdf: empirical, n_iter: 2, min_prior_rows: 50}
+
+run:
+  models: [lightgbm, xgboost]
+  # The whole file is small; no negative subsampling needed.
+  negatives_per_cutoff: null
