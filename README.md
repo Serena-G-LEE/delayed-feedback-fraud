@@ -109,11 +109,11 @@ cutoffs 2–3 it is the best non-oracle method (4–7 ×1e-5).
 ![Fake negatives and drift by cutoff](figures/fig3_delay_and_drift.png)
 
 The delay leaves 12–17 % of PaySim's training positives frozen as `0` and 14–26 % of ULB's,
-falling as the expanding window collects matured labels. The drift is the mirror image on
-the two datasets: PaySim's features are almost stationary (max PSI 0.002–0.029, none above
-0.2) while its evaluation windows' fraud rate climbs from 0.13 % to 1.03 %, and ULB's fraud
-rate is flat (0.17–0.22 %) while its 5–6 h test windows move the features hard (max PSI
-6.2–11.4, 2–14 of 31 features above 0.2).
+falling as the expanding window collects matured labels. The drift is the mirror image on the
+two datasets: PaySim's features are almost stationary (max PSI 0.002–0.029, none above 0.2)
+while its evaluation windows' fraud rate climbs from 0.13 % to 1.03 %, and ULB's fraud rate
+stays near 0.2 % (0.17–0.22 % in training, 0.10–0.18 % in the test windows) while its 5–6 h
+test windows move the features hard (max PSI 6.2–11.4, 2–14 of 31 features above 0.2).
 
 ## Quick start
 

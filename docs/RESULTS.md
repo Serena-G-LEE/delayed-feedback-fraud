@@ -73,8 +73,9 @@ positives.
 `drift.csv` — fraud rate of the training window vs. the evaluation window, and Population
 Stability Index of the model features.
 
-**ULB** — the fraud rate is stable (0.2 % → 0.2 %) but the *feature* distribution moves
-hard between a training window that contains all hours of the day and a 5–6 h test window:
+**ULB** — the fraud rate is stable (0.17–0.22 % in training, 0.10–0.18 % in the test windows)
+but the *feature* distribution moves hard between a training window that contains all hours of
+the day and a 5–6 h test window:
 
 | cutoff | train pos. rate | test pos. rate | PSI max | top feature | features with PSI > 0.2 |
 | --- | --- | --- | --- | --- | --- |
