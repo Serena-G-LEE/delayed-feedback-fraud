@@ -1,0 +1,190 @@
+{
+  "created_utc": "2026-12-15T08:01:49+00:00",
+  "runtime_seconds": 181.9,
+  "dataset": {
+    "name": "paysim",
+    "display_name": "PaySim synthetic mobile-money transactions",
+    "license": "CC BY-SA 4.0",
+    "citation": "E. A. Lopez-Rojas, A. Elmi, S. Axelsson. PaySim: A financial mobile money simulator for fraud detection. 28th European Modeling and Simulation Symposium (EMSS), 2016.",
+    "download_url": "https://huggingface.co/datasets/theman10/paysim/resolve/main/paysim.csv",
+    "sha256": "16910f90577b0d981bf8ff289714510bb89bc71bff7d3f220f024e287e4eea6b",
+    "validation": {
+      "dataset": "paysim",
+      "rows": 6362620,
+      "positives": 8213,
+      "fraud_rate": 0.001290820448180152,
+      "time_min": "2019-01-01 01:00:00",
+      "time_max": "2019-01-31 23:00:00",
+      "span_days": 30.916666666666668,
+      "n_duplicate_rows": -1,
+      "warnings": [
+        "duplicate check skipped (streaming loader); 6,362,620 rows kept"
+      ]
+    }
+  },
+  "delay": {
+    "n": 6362620,
+    "never": 415,
+    "mean_days": 0.002434300957247615,
+    "median_days": 0.0,
+    "max_days": 7.0,
+    "share_observed_within_7d": 1.0
+  },
+  "cutoffs": [
+    {
+      "index": 0,
+      "cutoff": "2019-01-16 12:00:00",
+      "test_end": "2019-01-20 02:34:00",
+      "train_rows": 5256373,
+      "test_rows": 763791
+    },
+    {
+      "index": 1,
+      "cutoff": "2019-01-20 02:34:00",
+      "test_end": "2019-01-23 17:07:59.999999999",
+      "train_rows": 6020164,
+      "test_rows": 124688
+    },
+    {
+      "index": 2,
+      "cutoff": "2019-01-23 17:07:59.999999999",
+      "test_end": "2019-01-27 07:42:00",
+      "train_rows": 6144852,
+      "test_rows": 128302
+    },
+    {
+      "index": 3,
+      "cutoff": "2019-01-27 07:42:00",
+      "test_end": "2019-01-30 09:54:00",
+      "train_rows": 6273154,
+      "test_rows": 80463
+    }
+  ],
+  "config": {
+    "describe": "PaySim (31 days, mobile money), week-scale chargeback delay, 4 weekly cutoffs",
+    "dataset": {
+      "name": "paysim",
+      "max_rows": null
+    },
+    "seed": 42,
+    "data_dir": "data\\raw",
+    "output_dir": "results",
+    "delay": {
+      "components": [
+        {
+          "name": "instant",
+          "prob": 0.45,
+          "days": 0.0
+        },
+        {
+          "name": "short",
+          "prob": 0.35,
+          "days": {
+            "uniform": [
+              1.0,
+              4.0
+            ]
+          }
+        },
+        {
+          "name": "long",
+          "prob": 0.15,
+          "days": 7.0
+        },
+        {
+          "name": "never",
+          "prob": 0.05,
+          "days": null
+        }
+      ],
+      "seed": 20260101
+    },
+    "split": {
+      "start_frac": 0.5,
+      "end_frac": 0.85,
+      "eval_end_frac": 0.95,
+      "n_cutoffs": 4,
+      "min_train_rows": 5000,
+      "min_test_rows": 1000
+    },
+    "evaluation": {
+      "fpr_targets": [
+        0.01,
+        0.05
+      ],
+      "ece_bins": 15
+    },
+    "models": {
+      "lightgbm": {
+        "n_estimators": 300,
+        "learning_rate": 0.05,
+        "num_leaves": 63,
+        "min_child_samples": 50,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "reg_lambda": 1.0
+      },
+      "xgboost": {
+        "n_estimators": 300,
+        "max_depth": 6,
+        "learning_rate": 0.05,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "min_child_weight": 1.0,
+        "reg_lambda": 1.0
+      },
+      "logreg": {
+        "C": 1.0,
+        "max_iter": 1000
+      }
+    },
+    "methods": [
+      {
+        "name": "oracle"
+      },
+      {
+        "name": "naive"
+      },
+      {
+        "name": "waiting_window",
+        "maturity_days": 7.0,
+        "min_rows": 200
+      },
+      {
+        "name": "importance_weighted",
+        "delay_cdf": "empirical",
+        "max_weight": 20.0
+      },
+      {
+        "name": "fake_negative_reweighted",
+        "delay_cdf": "empirical",
+        "min_prior_rows": 50
+      },
+      {
+        "name": "soft_label_em",
+        "delay_cdf": "empirical",
+        "n_iter": 2,
+        "min_prior_rows": 50
+      }
+    ],
+    "run": {
+      "models": [
+        "lightgbm",
+        "xgboost"
+      ],
+      "negatives_per_cutoff": 300000,
+      "n_jobs": -1
+    }
+  },
+  "packages": {
+    "python": "3.12.7",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "numpy": "1.26.4",
+    "pandas": "2.2.2",
+    "scikit-learn": "1.8.0",
+    "lightgbm": "4.6.0",
+    "xgboost": "3.0.0"
+  },
+  "git_commit": "2eae2c0f6aa88f9d349792656d4f9dd090f2eed4",
+  "cells": 48
+}

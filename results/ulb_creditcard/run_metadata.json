@@ -1,0 +1,188 @@
+{
+  "created_utc": "2026-12-15T08:00:19+00:00",
+  "runtime_seconds": 123.9,
+  "dataset": {
+    "name": "ulb_creditcard",
+    "display_name": "ULB credit-card fraud (PCA-anonymised)",
+    "license": "public (OpenML data id 1597)",
+    "citation": "A. Dal Pozzolo, O. Caelen, R. A. Johnson, G. Bontempi. Calibrating Probability with Undersampling for Unbalanced Classification. IEEE SSCI/CIDM, 2015.",
+    "download_url": "https://www.openml.org/data/v1/download/1673544/creditcard.arff",
+    "sha256": "fdaf12730dc1fc426f318b71349f24f5c5fd00aa1152940be7e7509ae3d89d2a",
+    "validation": {
+      "dataset": "ulb_creditcard",
+      "rows": 283726,
+      "positives": 473,
+      "fraud_rate": 0.001667101358352777,
+      "time_min": "2013-09-01 00:00:00",
+      "time_max": "2013-09-02 23:59:52",
+      "span_days": 1.9999074074074075,
+      "n_duplicate_rows": 0,
+      "warnings": []
+    }
+  },
+  "delay": {
+    "n": 283726,
+    "never": 28,
+    "mean_days": 0.0003033179964404553,
+    "median_days": 0.0,
+    "max_days": 1.0,
+    "share_observed_within_7d": 1.0
+  },
+  "cutoffs": [
+    {
+      "index": 0,
+      "cutoff": "2013-09-01 19:11:56.800000",
+      "test_end": "2013-09-02 02:23:55.600000",
+      "train_rows": 104123,
+      "test_rows": 46513
+    },
+    {
+      "index": 1,
+      "cutoff": "2013-09-02 02:23:55.600000",
+      "test_end": "2013-09-02 09:35:54.400000",
+      "train_rows": 150636,
+      "test_rows": 20810
+    },
+    {
+      "index": 2,
+      "cutoff": "2013-09-02 09:35:54.400000",
+      "test_end": "2013-09-02 16:47:53.200000",
+      "train_rows": 171446,
+      "test_rows": 59374
+    },
+    {
+      "index": 3,
+      "cutoff": "2013-09-02 16:47:53.200000",
+      "test_end": "2013-09-02 23:59:52",
+      "train_rows": 230820,
+      "test_rows": 52905
+    }
+  ],
+  "config": {
+    "describe": "ULB credit card (48 hours), hour-scale delay, 4 six-hour cutoffs",
+    "dataset": {
+      "name": "ulb_creditcard",
+      "max_rows": null
+    },
+    "seed": 42,
+    "data_dir": "data\\raw",
+    "output_dir": "results",
+    "delay": {
+      "components": [
+        {
+          "name": "instant",
+          "prob": 0.5,
+          "days": 0.0
+        },
+        {
+          "name": "short",
+          "prob": 0.3,
+          "days": {
+            "uniform": [
+              0.1,
+              0.25
+            ]
+          }
+        },
+        {
+          "name": "long",
+          "prob": 0.15,
+          "days": 1.0
+        },
+        {
+          "name": "never",
+          "prob": 0.05,
+          "days": null
+        }
+      ],
+      "seed": 20260101
+    },
+    "split": {
+      "start_frac": 0.4,
+      "end_frac": 0.85,
+      "eval_end_frac": 1.0,
+      "n_cutoffs": 4,
+      "min_train_rows": 5000,
+      "min_test_rows": 500
+    },
+    "evaluation": {
+      "fpr_targets": [
+        0.01,
+        0.05
+      ],
+      "ece_bins": 15
+    },
+    "models": {
+      "lightgbm": {
+        "n_estimators": 300,
+        "learning_rate": 0.05,
+        "num_leaves": 63,
+        "min_child_samples": 50,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "reg_lambda": 1.0
+      },
+      "xgboost": {
+        "n_estimators": 300,
+        "max_depth": 6,
+        "learning_rate": 0.05,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "min_child_weight": 1.0,
+        "reg_lambda": 1.0
+      },
+      "logreg": {
+        "C": 1.0,
+        "max_iter": 1000
+      }
+    },
+    "methods": [
+      {
+        "name": "oracle"
+      },
+      {
+        "name": "naive"
+      },
+      {
+        "name": "waiting_window",
+        "maturity_days": 1.0,
+        "min_rows": 200
+      },
+      {
+        "name": "importance_weighted",
+        "delay_cdf": "empirical",
+        "max_weight": 20.0
+      },
+      {
+        "name": "fake_negative_reweighted",
+        "delay_cdf": "empirical",
+        "min_prior_rows": 50
+      },
+      {
+        "name": "soft_label_em",
+        "delay_cdf": "empirical",
+        "n_iter": 2,
+        "min_prior_rows": 50
+      }
+    ],
+    "run": {
+      "models": [
+        "lightgbm",
+        "xgboost"
+      ],
+      "negatives_per_cutoff": null,
+      "n_jobs": -1
+    }
+  },
+  "packages": {
+    "python": "3.12.7",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "numpy": "1.26.4",
+    "pandas": "2.2.2",
+    "scikit-learn": "1.8.0",
+    "lightgbm": "4.6.0",
+    "xgboost": "3.0.0"
+  },
+  "git_commit": "2eae2c0f6aa88f9d349792656d4f9dd090f2eed4",
+  "cells": 48
+}

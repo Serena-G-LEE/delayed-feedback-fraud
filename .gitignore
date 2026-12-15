@@ -4,8 +4,13 @@
 *.zip
 *.tar.gz
 
-# Experiment outputs
-/results/
+# Experiment outputs — the small final summary files of each dataset are committed
+# (aggregate/summary_metrics/label_observation/drift + run_metadata, ~70 KB in total),
+# so the numbers quoted in README.md and docs/RESULTS.md are in the repository.
+# Chunk runs and anything else produced by a run stay local.
+/results/*
+!/results/paysim/
+!/results/ulb_creditcard/
 /outputs/
 
 # Python
