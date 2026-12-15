@@ -50,25 +50,70 @@ datasets and no result depends on them.
 
 ## Results (details in [`docs/RESULTS.md`](docs/RESULTS.md))
 
-ULB credit card, 4 temporal cutoffs, mean over cutoffs:
+Both datasets were run end to end at full size on **2026-12-15** with the code at `main`
+(`2eae2c0`): PaySim on all **6,362,620 rows / 8,213 frauds**, ULB on all **283,726 rows /
+473 frauds**, four temporal cutoffs × two backends × six methods = 48 cells per dataset.
+The small summary files (aggregate, per-cutoff metrics, label observation, drift, run
+metadata — about 70 KB) are committed under [`results/`](results), and the figures below are
+drawn from exactly those CSVs by [`scripts/make_figures.py`](scripts/make_figures.py).
 
-| method | PR-AUC (LightGBM) | PR-AUC (XGBoost) | oracle gap recovered (XGBoost) |
+### ULB credit card — the delay costs 0.02–0.05 PR-AUC
+
+Mean ± sd over the four cutoffs; "oracle gap recovered" is
+`(PR-AUC_method − PR-AUC_naive) / (PR-AUC_oracle − PR-AUC_naive)`.
+
+| method | PR-AUC (LightGBM) | PR-AUC (XGBoost) | oracle gap recovered (LightGBM / XGBoost) |
 | --- | --- | --- | --- |
-| `oracle` | 0.788 | 0.800 | 100 % (bound) |
-| `naive` | 0.764 | 0.755 | — |
-| `waiting_window` | 0.753 | 0.753 | −6 % |
-| `importance_weighted` | 0.763 | **0.775** | **+43 %** |
-| `fake_negative_reweighted` | **0.767** | 0.773 | **+38 %** |
-| `soft_label_em` | 0.760 | 0.756 | +2 % |
+| `oracle` | **0.7881** ± 0.0199 | **0.8055** ± 0.0209 | 100 % (bound) |
+| `naive` | 0.7643 ± 0.0493 | 0.7550 ± 0.0412 | — |
+| `waiting_window` | 0.7527 ± 0.0976 | 0.7526 ± 0.0710 | −49 % / −5 % |
+| `importance_weighted` | 0.7626 ± 0.0526 | 0.7633 ± 0.0262 | −7 % / **+17 %** |
+| `fake_negative_reweighted` | **0.7672** ± 0.0465 | 0.7521 ± 0.0386 | **+12 %** / −6 % |
+| `soft_label_em` | 0.7603 ± 0.0537 | 0.7520 ± 0.0445 | −17 % / −6 % |
 
-The simulated delay freezes 12–26 % of training positives as `0`. On real card data the
-delay costs 0.024–0.045 PR-AUC, and the delay-curve corrections recover 12–43 % of that
-gap while a plain waiting window loses recency and lands below naive. On PaySim the task
-is saturated (PR-AUC ≈ 0.999 for every method, because fraud is recoverable from balance
-deltas), and there the delay shows up in **calibration** instead: naive ECE is 3.6× the
-oracle's, and `waiting_window`/`soft_label_em` reduce it. Windows hold 50–400 positives, so
-differences below ~0.04 PR-AUC are within one standard deviation across cutoffs — the
-repository reports the standard deviation for that reason.
+![ULB PR-AUC per method](figures/fig1_ulb_pr_auc.png)
+
+A simulated delay freezes 14–26 % of the training positives as `0`. That costs **0.024
+PR-AUC on LightGBM and 0.050 on XGBoost**, and only two of the four corrections recover a
+part of it — `fake_negative_reweighted` on LightGBM (+12 %) and `importance_weighted` on
+XGBoost (+17 %). A plain waiting window loses (it drops exactly the recency that 48-hour
+drift rewards, and has the largest spread across cutoffs), and `soft_label_em` is within
+noise of naive. The standard deviation across cutoffs (0.02–0.10) is the same order as
+every difference, so no single cell is significant on its own.
+
+### PaySim — ranking saturates, calibration does not
+
+| method | PR-AUC (LightGBM) | ECE ×1e-4 (LightGBM) | PR-AUC (XGBoost) | ECE ×1e-4 (XGBoost) |
+| --- | --- | --- | --- | --- |
+| `oracle` | **0.999997** | **0.26** | **0.999929** | **0.71** |
+| `naive` | 0.999785 | 3.58 | 0.999059 | 4.10 |
+| `waiting_window` | 0.999940 | 4.02 | 0.997254 | 8.69 |
+| `importance_weighted` | 0.999780 | 3.44 | 0.999139 | 3.95 |
+| `fake_negative_reweighted` | 0.999796 | 3.50 | 0.998726 | 3.99 |
+| `soft_label_em` | 0.999953 | **1.37** | 0.999797 | **1.17** |
+
+![PaySim calibration and PR-AUC](figures/fig2_paysim_calibration.png)
+
+* **Ranking is at the ceiling** on all 6.36 M rows: every method stays above 0.997 PR-AUC and
+the whole oracle gap is ≤ 0.0009, because PaySim's fraud rule — source drained, destination
+untouched — is recoverable from the balance columns.
+* **Calibration still feels the delay.** `naive` ECE is 13.5× the oracle's on LightGBM and
+5.7× on XGBoost, and only `soft_label_em` brings it back down (−62 % and −72 % of naive,
+with Brier cut by 59 % and 48 %). The two delay-curve reweightings are indistinguishable
+from naive in ECE.
+* **The waiting window flips sign against the earlier 2.12 M-row sample.** Its mean ECE is
+now *above* naive (4.02 vs 3.58 ×1e-4 on LightGBM), because the mean hides a sharp cutoff
+effect: at the shortest-history cutoff its ECE is 1.1e-3 against naive's 5.8e-5, while at
+cutoffs 2–3 it is the best non-oracle method (4–7 ×1e-5).
+
+![Fake negatives and drift by cutoff](figures/fig3_delay_and_drift.png)
+
+The delay leaves 12–17 % of PaySim's training positives frozen as `0` and 14–26 % of ULB's,
+falling as the expanding window collects matured labels. The drift is the mirror image on
+the two datasets: PaySim's features are almost stationary (max PSI 0.002–0.029, none above
+0.2) while its evaluation windows' fraud rate climbs from 0.13 % to 1.03 %, and ULB's fraud
+rate is flat (0.17–0.22 %) while its 5–6 h test windows move the features hard (max PSI
+6.2–11.4, 2–14 of 31 features above 0.2).
 
 ## Quick start
 
@@ -85,6 +130,7 @@ python scripts\download_data.py --data-dir data\raw      # ~640 MB, SHA-256 veri
 python run_experiment.py --config configs\smoke.yaml     # ~1 min end-to-end check
 python run_experiment.py --config configs\ulb.yaml --models lightgbm
 python -m pytest
+python scripts\make_figures.py                            # optional: redraw figures/ (needs matplotlib)
 ```
 
 Linux / macOS is the same with `source .venv/bin/activate` and forward slashes. `pytest`
@@ -137,8 +183,11 @@ configs/                       base.yaml + paysim.yaml, ulb.yaml, smoke.yaml
 docs/DESIGN.md                 protocol, formal setup, methods, what to expect
 docs/DATA.md                   measured dataset facts, licences, optional datasets
 docs/RESULTS.md                the numbers, tables and their interpretation
+figures/                       the three plots used in README.md and docs/RESULTS.md
+results/                       committed summary CSVs of the published runs (not the raw data)
 scripts/download_data.py       download + SHA-256 verification
 scripts/merge_results.py       merge split runs
+scripts/make_figures.py        redraw figures/ from results/ (optional matplotlib extra)
 src/delayed_feedback_fraud/
   data/       registry, download, loaders (frame + streaming matrix), schema, temporal split
   simulation/ delay distribution and survival curves, observed labels at a cutoff
@@ -161,8 +210,12 @@ tests/        127 tests, synthetic fixtures in the real dataset schemas + real-d
   and assert the actual counts (6,362,620 rows / 8,213 frauds; 283,726 / 473), the 48-hour
   span, the fraud-type restriction, and that the evaluation horizon stops before PaySim's
   simulator-termination artefact (272 rows, all fraudulent).
-* The published run was verified from a **fresh clone** of `main`: install, `pytest`,
-  download, `configs/smoke.yaml` end-to-end, CSVs produced.
+* The code was verified from a **fresh clone** of `main`: install, `pytest`, download,
+  `configs/smoke.yaml` end-to-end, CSVs produced. The full run behind `results/` is the same
+  commit (`2eae2c0`) on a Windows 11 machine, and `python -m pytest` passes there too.
+* The published figures are not drawn by hand: `scripts/make_figures.py` regenerates all
+  three from the committed `results/` CSVs, so a change in the numbers shows up in the
+  plots or nowhere.
 
 ## Limitations
 
@@ -172,9 +225,17 @@ tests/        127 tests, synthetic fixtures in the real dataset schemas + real-d
 * The 5 % "never confirmed" atom is permanent label noise no correction can remove, so the
   oracle gap is not expected to close.
 * PaySim saturates (see above). ULB is 48 hours, so its drift is hour-of-day, not monthly.
-* Negatives are subsampled per cutoff (`run.negatives_per_cutoff`, all positives kept) to
-  bound memory; this is identical for every method, but absolute PR-AUC is not a full-data
-  estimate.
+* Both published runs read the complete files (6,362,620 and 283,726 rows), but training
+  keeps at most `run.negatives_per_cutoff` negatives per cutoff — 300,000 for PaySim, no
+  limit for ULB — while every positive is kept. The treatment is identical for every method,
+  yet the fitted prior is about 1:87 rather than the true 1:775, which is part of why the
+  absolute probabilities are small but not exactly the true rate. Test windows are never
+  subsampled: PR-AUC is computed on every test row.
+* Four cutoffs per dataset, so every number is a mean over four windows, and ULB's windows
+  hold only 37–78 test positives (PaySim: 828–984). That bounds what any single cell can show.
+* The published run used LightGBM 4.6.0 and XGBoost 3.0.0; the earlier 2.12 M-row sample used
+  4.7.0 / 3.4.1 and moved the ULB XGBoost columns (see `docs/RESULTS.md`). Nothing was
+  re-tuned between the two runs.
 * On a machine with a small data limit, set `--set dataset.max_rows=3000000` (stride
   sampling while reading) or run the matrix in chunks.
 

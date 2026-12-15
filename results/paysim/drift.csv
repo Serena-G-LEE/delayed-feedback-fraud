@@ -1,0 +1,5 @@
+dataset,cutoff_index,cutoff,train_pos_rate,test_pos_rate,pos_rate_change,psi_mean,psi_max,psi_top_feature,psi_n_above_0_2
+paysim,0,2019-01-16 12:00:00,0.000788567,0.00128831,0.000499744,0.000412015,0.00152221,amount_over_balance,0
+paysim,1,2019-01-20 02:34:00,0.00085197,0.00718594,0.00633397,0.00145082,0.0058114,amount_over_balance,0
+paysim,2,2019-01-23 17:07:59.999999999,0.000980496,0.00729529,0.00631479,0.00644981,0.0288307,dest_balance_delta,0
+paysim,3,2019-01-27 07:42:00,0.00110965,0.0102904,0.00918079,0.00133736,0.00589543,amount_over_balance,0
