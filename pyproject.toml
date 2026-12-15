@@ -33,6 +33,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+figures = ["matplotlib>=3.7"]   # only for scripts/make_figures.py
 
 [project.scripts]
 delayed-feedback-fraud = "delayed_feedback_fraud.cli:main"
