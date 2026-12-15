@@ -5,9 +5,10 @@ silently different row count. They are skipped (not failed) when the data has no
 been downloaded, so ``pytest`` stays green on a fresh clone; the full verification
 runs them after ``python scripts/download_data.py``.
 
-Each check runs in its **own subprocess**. Loading PaySim allocates ~700 MB and the
-allocator does not hand it back, so several such loads in one pytest process fail on
-a small machine — an artefact of the test runner, not of the code under test.
+Each check runs in its **own subprocess** with UTF-8 pipes (the Windows console default
+is a locale code page). Loading PaySim allocates ~700 MB and the allocator does not hand
+it back, so several such loads in one pytest process fail on a small machine — an
+artefact of the test runner, not of the code under test.
 
 Data directory: ``DFF_DATA_DIR`` environment variable, else ``data/raw``.
 """
@@ -44,10 +45,14 @@ def _run(body: str) -> str:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(SRC) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     env["DFF_DATA_DIR"] = str(DATA_DIR)
+    # UTF-8 in both directions: on a Korean Windows console the default is cp949, so a
+    # path or message the child prints could otherwise fail to encode or decode here.
+    env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.run(
         [sys.executable, "-X", "faulthandler", "-c", textwrap.dedent(body)],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         env=env,
         cwd=str(REPO_ROOT),
         timeout=300,
