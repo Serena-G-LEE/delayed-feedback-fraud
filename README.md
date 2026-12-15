@@ -96,6 +96,11 @@ If LightGBM fails to import on Linux with `OSError: libgomp.so.1`, install the G
 runtime (`sudo apt-get install libgomp1` or the equivalent for your distribution). Windows
 and macOS wheels bundle it.
 
+The memory hint between cutoffs (`malloc_trim`) is a glibc call. It is attempted only where
+it can exist and skipped on Windows, where the module would otherwise hit
+`ctypes.CDLL(None)` and raise `TypeError`; `release_memory()` never raises, so the hint can
+not end a run on any platform.
+
 Useful flags:
 
 ```text
@@ -141,16 +146,17 @@ src/delayed_feedback_fraud/
   models/     LightGBM / XGBoost / logistic regression adapters (hard and soft targets)
   evaluation/ metrics, PSI drift, CSV writers
   pipeline.py experiment loop        cli.py  argparse front end
-tests/        102 tests, synthetic fixtures in the real dataset schemas + real-data tests
+tests/        127 tests, synthetic fixtures in the real dataset schemas + real-data tests
 ```
 
 ## Testing and verification
 
-* `pytest` runs 102 tests: schema guards (renamed column, unsorted time, leaky column,
+* `pytest` runs 127 tests: schema guards (renamed column, unsorted time, leaky column,
   NaT labels, non-finite features), delay sampling and survival curves, cutoff construction,
   every method's label/weight arithmetic, metrics against hand-computed values, model
-  backends (including soft targets), determinism, and a full pipeline run on synthetic data
-  in both datasets' real schemas.
+  backends (including soft targets), determinism, the platform gate of the memory hint
+  (Windows without `malloc_trim`, a failing `ctypes.CDLL`), and a full pipeline run on
+  synthetic data in both datasets' real schemas.
 * Tests marked `real_data` run only when the datasets are present, in their own subprocess,
   and assert the actual counts (6,362,620 rows / 8,213 frauds; 283,726 / 473), the 48-hour
   span, the fraud-type restriction, and that the evaluation horizon stops before PaySim's
